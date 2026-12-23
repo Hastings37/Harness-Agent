@@ -1,0 +1,8 @@
+.env
+.data/
+static/
+ui/node_modules/
+ui/.vite/
+ui/test-results/
+ui/playwright-report/
+*.log

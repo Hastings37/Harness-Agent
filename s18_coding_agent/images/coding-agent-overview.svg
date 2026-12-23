@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-labelledby="title desc">
+  <title id="title">Harness Agent 第十八章系统架构</title>
+  <desc id="desc">单一 Agent Loop 连接上下文、统一工具池、权限、Workflow、MCP、异步运行时、SQLite 和 Goal Stop Gate。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#172554"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-opacity=".25"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+    </marker>
+    <style>
+      .title{font:700 30px system-ui,sans-serif;fill:#f8fafc}.sub{font:400 15px system-ui,sans-serif;fill:#94a3b8}
+      .head{font:700 17px system-ui,sans-serif;fill:#f8fafc}.body{font:400 13px system-ui,sans-serif;fill:#cbd5e1}
+      .box{stroke-width:1.5;rx:14;filter:url(#shadow)}.line{fill:none;stroke:#94a3b8;stroke-width:2;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1200" height="720" rx="24" fill="url(#bg)"/>
+  <text x="60" y="64" class="title">Harness Agent：十七章机制，一条可恢复执行链</text>
+  <text x="60" y="92" class="sub">模型负责判断下一步；宿主负责权限、编排、状态、预算与停止。</text>
+
+  <rect class="box" x="455" y="125" width="290" height="82" fill="#1d4ed8" stroke="#60a5fa"/>
+  <text x="600" y="158" text-anchor="middle" class="head">CLI / coding-agent</text>
+  <text x="600" y="182" text-anchor="middle" class="body">chat · run · goal · resume · workflow · mcp</text>
+
+  <rect class="box" x="395" y="248" width="410" height="126" fill="#312e81" stroke="#818cf8"/>
+  <text x="600" y="282" text-anchor="middle" class="head">唯一 AgentSession Loop</text>
+  <text x="600" y="309" text-anchor="middle" class="body">组装上下文 → ModelProvider → tool_use / text</text>
+  <text x="600" y="335" text-anchor="middle" class="body">tool_result、异步通知和判断理由都回到 messages[]</text>
+
+  <rect class="box" x="60" y="248" width="280" height="126" fill="#164e63" stroke="#22d3ee"/>
+  <text x="200" y="282" text-anchor="middle" class="head">上下文控制面</text>
+  <text x="200" y="310" text-anchor="middle" class="body">Todo · Task DAG · Skill · Memory</text>
+  <text x="200" y="336" text-anchor="middle" class="body">分层压缩 · 原始证据落盘</text>
+
+  <rect class="box" x="860" y="248" width="280" height="126" fill="#713f12" stroke="#fbbf24"/>
+  <text x="1000" y="282" text-anchor="middle" class="head">Goal Stop Gate</text>
+  <text x="1000" y="310" text-anchor="middle" class="body">独立判断器 · 无工具</text>
+  <text x="1000" y="336" text-anchor="middle" class="body">block · defer · achieved · limit</text>
+
+  <rect class="box" x="60" y="435" width="330" height="142" fill="#3f1d2e" stroke="#fb7185"/>
+  <text x="225" y="469" text-anchor="middle" class="head">统一工具通道</text>
+  <text x="225" y="497" text-anchor="middle" class="body">Permission → Pre Hook → Execute → Post Hook</text>
+  <text x="225" y="523" text-anchor="middle" class="body">File · Shell · Git · Team · Worktree</text>
+  <text x="225" y="549" text-anchor="middle" class="body">真实 MCP 动态工具</text>
+
+  <rect class="box" x="435" y="435" width="330" height="142" fill="#14532d" stroke="#4ade80"/>
+  <text x="600" y="469" text-anchor="middle" class="head">s16 Workflow Runtime</text>
+  <text x="600" y="497" text-anchor="middle" class="body">Workflow 是工具池中的真实 ToolSpec</text>
+  <text x="600" y="523" text-anchor="middle" class="body">parallel · pipeline · JSON Schema · budget</text>
+  <text x="600" y="549" text-anchor="middle" class="body">run_id + step journal 恢复</text>
+
+  <rect class="box" x="810" y="435" width="330" height="142" fill="#4c1d95" stroke="#c084fc"/>
+  <text x="975" y="469" text-anchor="middle" class="head">异步与协作运行时</text>
+  <text x="975" y="497" text-anchor="middle" class="body">Background · Cron · Team · Mailbox</text>
+  <text x="975" y="523" text-anchor="middle" class="body">session 路由 · runtime wake-up</text>
+  <text x="975" y="549" text-anchor="middle" class="body">任务原子认领</text>
+
+  <rect class="box" x="300" y="625" width="600" height="62" fill="#1e293b" stroke="#64748b"/>
+  <text x="600" y="651" text-anchor="middle" class="head">SQLite + WAL / JSONL / Artifacts</text>
+  <text x="600" y="674" text-anchor="middle" class="body">会话 · Goal · Todo · Task · Memory · Cron · Mailbox · Workflow Journal · 审计事件</text>
+
+  <path class="line" d="M600 207 V248"/>
+  <path class="line" d="M395 310 H340" marker-start="url(#arrow)"/>
+  <path class="line" d="M805 310 H860"/>
+  <path class="line" d="M520 374 L275 435"/>
+  <path class="line" d="M600 374 V435"/>
+  <path class="line" d="M680 374 L925 435"/>
+  <path class="line" d="M225 577 L410 625"/>
+  <path class="line" d="M600 577 V625"/>
+  <path class="line" d="M975 577 L790 625"/>
+</svg>

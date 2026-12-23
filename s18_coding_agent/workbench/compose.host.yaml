@@ -1,0 +1,28 @@
+# WSL 本机代理监听 127.0.0.1 时使用：
+# docker compose -f compose.yaml -f compose.host.yaml up -d --build
+x-host-env: &host-env
+  WORKBENCH_DATABASE_URL: postgresql+asyncpg://workbench:${POSTGRES_PASSWORD}@127.0.0.1:55432/workbench
+  WORKBENCH_REDIS_URL: redis://127.0.0.1:56379/0
+  HTTP_PROXY: ${HTTP_PROXY:-}
+  HTTPS_PROXY: ${HTTPS_PROXY:-}
+  NO_PROXY: localhost,127.0.0.1,::1,postgres,redis
+
+services:
+  migrate:
+    network_mode: host
+    environment: *host-env
+    build:
+      network: host
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        http_proxy: ${HTTP_PROXY:-}
+        https_proxy: ${HTTPS_PROXY:-}
+  api:
+    network_mode: host
+    ports: !reset []
+    command: ["coding-workbench", "api", "--host", "127.0.0.1"]
+    environment: *host-env
+  worker:
+    network_mode: host
+    environment: *host-env

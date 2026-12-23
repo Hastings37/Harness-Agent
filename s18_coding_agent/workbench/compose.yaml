@@ -1,0 +1,82 @@
+name: harness-workbench
+x-app: &app
+  image: harness-workbench:local
+  build:
+    context: ../..
+    dockerfile: s18_coding_agent/workbench/Dockerfile
+  env_file: .env
+  environment: &environment
+    WORKBENCH_DATABASE_URL: postgresql+asyncpg://workbench:${POSTGRES_PASSWORD:?Run setup first}@postgres:5432/workbench
+    WORKBENCH_REDIS_URL: redis://redis:6379/0
+    WORKBENCH_DATA_DIR: ${WORKBENCH_DATA_DIR:?Run setup first}
+    WORKBENCH_REPO_ROOTS: ${HOST_REPO_ROOT}:${WORKBENCH_DATA_DIR}/demo-repository
+    HOME: /tmp
+  user: "${WORKBENCH_UID:-1000}:${WORKBENCH_GID:-1000}"
+  volumes:
+    - ${WORKBENCH_DATA_DIR}:${WORKBENCH_DATA_DIR}
+    - ${HOST_REPO_ROOT:?Set HOST_REPO_ROOT}:${HOST_REPO_ROOT}
+  security_opt:
+    - no-new-privileges:true
+  init: true
+  stop_grace_period: 30s
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: workbench
+      POSTGRES_DB: workbench
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run setup first}
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U workbench -d workbench"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7-bookworm
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports: ["127.0.0.1:56379:6379"]
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    <<: *app
+    command: ["coding-workbench", "migrate"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  api:
+    <<: *app
+    command: ["coding-workbench", "api", "--host", "0.0.0.0"]
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      <<: *environment
+      DEEPSEEK_API_KEY: ""
+      # API 不持有模型密钥，ready 标记由单独变量声明。
+      WORKBENCH_MODEL_AVAILABLE: "${DEEPSEEK_API_KEY:+true}"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+  worker:
+    <<: *app
+    command: ["coding-workbench", "worker"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
