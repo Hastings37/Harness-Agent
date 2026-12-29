@@ -290,12 +290,19 @@ class StateStore:
 
         await asyncio.to_thread(operation)
 
-    async def upsert_memory(self, record: dict[str, str]) -> None:
-        def operation() -> None:
+    async def upsert_memory(self, record: dict[str, str], *, create_only: bool = False) -> bool:
+        def operation() -> bool:
             now = utc_now()
             memory_id = record["id"]
             search_text = " ".join([record["name"], record["description"], record["body"]]).lower()
             with self.database.transaction(immediate=True) as connection:
+                if (
+                    create_only
+                    and connection.execute(
+                        "SELECT id FROM memories WHERE id=?", (memory_id,)
+                    ).fetchone()
+                ):
+                    return False
                 connection.execute(
                     """INSERT INTO memories
                        (id,name,kind,description,body,search_text,created_at,updated_at)
@@ -315,22 +322,26 @@ class StateStore:
                     ),
                 )
 
-        await asyncio.to_thread(operation)
+                return True
 
-    async def search_memories(self, words: list[str], limit: int = 5) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(operation)
+
+    async def search_memories(
+        self, words: list[str] | str, limit: int = 5, *, intent: str = ""
+    ) -> list[dict[str, Any]]:
+        from s18_coding_agent.context.retrieval import rank_memories
+
         def operation() -> list[dict[str, Any]]:
             with self.database.connect() as connection:
                 rows = connection.execute(
                     "SELECT * FROM memories ORDER BY updated_at DESC"
                 ).fetchall()
-            ranked = []
-            for row in rows:
-                value = dict(row)
-                score = sum(value["search_text"].count(word.lower()) for word in words)
-                if score:
-                    ranked.append((score, value))
-            ranked.sort(key=lambda item: (-item[0], item[1]["id"]))
-            return [value for _, value in ranked[:limit]]
+            return rank_memories(
+                [dict(row) for row in rows],
+                words if isinstance(words, str) else " ".join(words),
+                intent=intent,
+                limit=limit,
+            )
 
         return await asyncio.to_thread(operation)
 

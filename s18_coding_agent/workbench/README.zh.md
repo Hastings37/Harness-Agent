@@ -2,6 +2,8 @@
 
 在第十八章的 Agent 核心上，增加单用户 Web 操作界面、FastAPI、PostgreSQL、Redis、独立 Worker 和 Docker Compose。默认使用 DeepSeek 官方 `deepseek-flash`，保留课程 CLI。
 
+[自动识别](INTENT.zh.md) · [团队协作](TEAM.zh.md) · [自适应协作](ADAPTIVE.zh.md) · [检查点与验证](RECOVERY.zh.md) · [并行改码与模型路由](PARALLEL.zh.md)
+
 ## 技术栈与交付范围
 
 当前版本的交付目标是：在本机或个人服务器完成“接入仓库 → 提交任务 → 审批命令 → 独立工作区修改与测试 → 查看审查和补丁 → 人工合入”的单用户闭环。以下能力都有业务调用位置，不以安装依赖作为完成标准。

@@ -92,6 +92,7 @@ class CodingAgentRuntime:
             self.message_bus,
             self.events,
             self._run_teammate,
+            planner=self._plan_teammate,
         )
 
     async def _wake(self, _event: Any) -> None:
@@ -147,6 +148,8 @@ class CodingAgentRuntime:
                 actor=f"subagent-{context.actor}", workdir=context.workdir, restricted=True
             )
             result = await child.submit(str(arguments["description"]))
+            if result.status not in {"return", "achieved"}:
+                raise ValueError(f"子任务未完成：{result.status}")
             return result.text
 
         self.registry.register(
@@ -170,9 +173,19 @@ class CodingAgentRuntime:
             self, session_id=session_id, actor=actor, workdir=workdir, restricted=restricted
         )
 
+    async def _plan_teammate(self, name: str, prompt: str, workdir: Path) -> str:
+        session = self.session(actor=name, workdir=workdir, restricted=True)
+        session.read_only = True
+        result = await session.submit(prompt)
+        if result.status not in {"return", "achieved"} or not result.text.strip():
+            raise ValueError("未得到可审批的队友计划")
+        return result.text
+
     async def _run_teammate(self, name: str, prompt: str, workdir: Path) -> str:
         session = self.session(actor=name, workdir=workdir, restricted=True)
         result = await session.submit(prompt)
+        if result.status not in {"return", "achieved"}:
+            raise ValueError(f"队友任务未完成：{result.status}")
         return result.text
 
     async def close(self) -> None:

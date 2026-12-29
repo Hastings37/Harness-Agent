@@ -12,6 +12,11 @@ from s18_coding_agent.tools.base import ToolContext, ToolRegistry, ToolSpec, obj
 MEMORY_KINDS = {"user", "feedback", "project", "reference"}
 
 
+SENSITIVE = re.compile(
+    r"""(?i)(?:-----BEGIN .{0,30}PRIVATE KEY|(?:password|secret|token|api[_ -]?key|密码|口令)[\s"']*[:=：]|bearer\s+\S+|sk-[a-z0-9_-]{12,}|://[^/\s]+:[^/\s]+@)"""
+)
+
+
 class MemoryService:
     """可检索的持久记忆；显式写入和回合后自动提取共用同一校验入口。"""
 
@@ -27,6 +32,13 @@ class MemoryService:
         body = body.strip()
         if not name or not description or not body or kind not in MEMORY_KINDS:
             raise ValueError("记忆的 name/kind/description/body 无效")
+        if (
+            SENSITIVE.search(" ".join((name, description, body)))
+            or len(name) > 128
+            or len(description) > 500
+            or len(body) > 3000
+        ):
+            raise ValueError("记忆疑似包含凭据或过长")
         digest = hashlib.sha256(f"{kind}\0{name.lower()}".encode()).hexdigest()[:16]
         return {
             "id": f"mem_{digest}",
@@ -41,16 +53,47 @@ class MemoryService:
         await self.store.upsert_memory(record)
         return f"已保存记忆 {record['id']}：{record['name']}"
 
-    async def recall(self, messages: list[dict[str, Any]], limit: int = 5) -> str:
-        recent = json.dumps(messages[-6:], ensure_ascii=False)
-        words = re.findall(r"[a-zA-Z0-9_]{3,}", recent.lower())
-        for chunk in re.findall(r"[\u4e00-\u9fff]{2,}", recent):
-            # 中文没有空格分词；加入 2-4 字滑窗，避免查询多一个语气词就无法命中。
-            for width in range(2, min(4, len(chunk)) + 1):
-                words.extend(
-                    chunk[index : index + width] for index in range(len(chunk) - width + 1)
+    async def recall(
+        self, messages: list[dict[str, Any]], limit: int = 5, *, intent: str = ""
+    ) -> str:
+        # Query only user-authored text. Tool output and serialized field names are noise.
+        chunks = []
+        for msg in reversed(messages):
+            if msg.get("role") != "user":
+                continue
+            body = msg.get("content")
+            if isinstance(body, list):
+                body = " ".join(
+                    str(b.get("text", ""))
+                    for b in body
+                    if isinstance(b, dict) and b.get("type") == "text"
                 )
-        records = await self.store.search_memories(list(dict.fromkeys(words)), limit)
+            if (
+                not isinstance(body, str)
+                or not body.strip()
+                or body.startswith(
+                    (
+                        "<team_events>",
+                        "<scheduled ",
+                        "<task_notification",
+                        "[Goal ",
+                        "[Stop Hook",
+                    )
+                )
+            ):
+                continue
+            chunks.append(body[:1600])
+            if len(chunks) >= 3:
+                break
+        if not chunks:
+            return ""
+        recent = "\n".join(chunks)
+        records = await self.store.search_memories(recent, limit, intent=intent)
+        records = [
+            r
+            for r in records
+            if not SENSITIVE.search(" ".join([r["name"], r["description"], r["body"]]))
+        ]
         return (
             json.dumps(
                 [
@@ -58,7 +101,8 @@ class MemoryService:
                         "id": r["id"],
                         "name": r["name"],
                         "description": r["description"],
-                        "body": r["body"],
+                        "body": r["body"][:1500],
+                        "kind": r["kind"],
                     }
                     for r in records
                 ],
@@ -69,7 +113,21 @@ class MemoryService:
         )
 
     async def extract_after_turn(self, messages: list[dict[str, Any]]) -> int:
-        transcript = json.dumps(messages[-12:], ensure_ascii=False)[:30_000]
+        # Only recent user text may seed durable facts, never tool results or agent guesses.
+        sources = [
+            msg["content"][:2000]
+            for msg in messages[-12:]
+            if msg.get("role") == "user"
+            and isinstance(msg.get("content"), str)
+            and msg["content"].strip()
+            and not SENSITIVE.search(msg["content"])
+            and not msg["content"]
+            .lstrip()
+            .startswith(("<", "[Goal ", "[Stop Hook", "复核未通过。", "先核查上次执行"))
+        ]
+        if not sources:
+            return 0
+        transcript = json.dumps(sources[-3:], ensure_ascii=False)
         prompt = (
             "从对话中提取值得跨会话保存的稳定信息。只保存用户偏好、重复反馈、稳定项目事实或"
             "明确要求记住的引用。临时任务状态不要保存。只返回 JSON："
@@ -88,17 +146,23 @@ class MemoryService:
         except Exception:
             return 0
         stored = 0
-        for item in payload.get("memories", []):
-            if not isinstance(item, dict):
+        items = payload.get("memories") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            return 0
+        for item in items[:5]:
+            if not isinstance(item, dict) or not all(
+                isinstance(item.get(k), str) for k in ("name", "kind", "description", "body")
+            ):
                 continue
             try:
-                await self.remember(
+                record = self._record(
                     str(item.get("name", "")),
                     str(item.get("kind", "")),
                     str(item.get("description", "")),
                     str(item.get("body", "")),
                 )
-                stored += 1
+                if await self.store.upsert_memory(record, create_only=True):
+                    stored += 1
             except ValueError:
                 continue
         return stored

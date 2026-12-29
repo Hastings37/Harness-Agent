@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
+from s18_coding_agent.collaboration.crew import active_role
 from s18_coding_agent.providers import FakeModelProvider, ModelResponse
 
+from .model_policy import ModelPolicy
 from .repository import Repository
 
 
@@ -17,6 +20,9 @@ class MeteredProvider:
 
     def __init__(self, inner: Any, repository: Repository, run_id: str, budget: int) -> None:
         self.inner, self.repository, self.run_id, self.budget = inner, repository, run_id, budget
+        self.policy = ModelPolicy()
+        self.repair = False
+        self.reserved_output = 0
         self.usage = {
             "input_tokens": 0,
             "cached_input_tokens": 0,
@@ -26,16 +32,29 @@ class MeteredProvider:
         }
 
     async def complete(self, **kwargs: Any) -> ModelResponse:
-        remaining = self.budget - self.usage["input_tokens"] - self.usage["output_tokens"]
+        # No await between reservation and dispatch on the Worker's event loop.
+        remaining = (
+            self.budget
+            - self.usage["input_tokens"]
+            - self.usage["output_tokens"]
+            - self.reserved_output
+        )
         if remaining <= 0:
             raise BudgetExceeded("模型用量达到配置预算，任务已停止")
         kwargs["max_tokens"] = min(kwargs.get("max_tokens", 8000), remaining)
+        role = active_role.get()
+        kwargs["model"], selection = self.policy.select(
+            kwargs["model"], role, agent_call=bool(kwargs.get("tools")), repair=self.repair
+        )
+        self.reserved_output += kwargs["max_tokens"]
         started = time.monotonic()
         try:
             response = await self.inner.complete(**kwargs)
         except Exception:
             self.usage["failed_calls"] += 1
             raise
+        finally:
+            self.reserved_output -= kwargs["max_tokens"]
         self.usage["calls"] += 1
         self.usage["input_tokens"] += response.input_tokens
         self.usage["cached_input_tokens"] += response.cached_input_tokens
@@ -46,6 +65,10 @@ class MeteredProvider:
             {
                 **self.usage,
                 "model": kwargs["model"],
+                "role": role,
+                "selection": selection,
+                "call_input": response.input_tokens,
+                "call_output": response.output_tokens,
                 "latency_ms": round((time.monotonic() - started) * 1000),
                 "purpose": "agent" if kwargs.get("tools") else "internal",
             },
@@ -123,4 +146,60 @@ def demo_provider(mode: str) -> FakeModelProvider:
             ModelResponse([{"type": "text", "text": '{"memories":[]}'}]),
         ]
     )
-    return FakeModelProvider(responses)
+
+    class DemoTeamProvider(FakeModelProvider):
+        parallel = False
+
+        async def complete(self, **kwargs: Any) -> ModelResponse:
+            role = active_role.get()
+            if role in {"writer_1", "writer_2"}:
+                self.parallel = True
+                item = json.loads(kwargs["messages"][0]["content"])
+                if item["file"] not in {"calculator.py", "test_calculator.py"}:
+                    raise ValueError("离线并行演示仅支持示例文件")
+                source = item["source"]
+                return ModelResponse(
+                    [
+                        {
+                            "type": "text",
+                            "text": json.dumps(
+                                {"old": source, "new": "# Harness offline example\n" + source}
+                            ),
+                        }
+                    ]
+                )
+            if role in {"planner", "reflector"}:
+                plan = (
+                    '{"cause":"initial","jobs":[{"focus":"source","needs":[]},'
+                    '{"focus":"regression","needs":[]}]}'
+                    if role == "planner"
+                    else '{"cause":"stop","jobs":[]}'
+                )
+                return ModelResponse([{"type": "text", "text": plan}])
+            if role == "lead":
+                if self.parallel:
+                    if not kwargs.get("tools"):
+                        return ModelResponse([{"type": "text", "text": '{"memories":[]}'}])
+                    if not any(item.get("role") == "assistant" for item in kwargs["messages"]):
+                        return tool("bash", {"command": "python -m pytest -q", "timeout": 60}, 30)
+                    return ModelResponse(
+                        [{"type": "text", "text": "离线示例已提交验证，请检查两份文件和测试输出。"}]
+                    )
+                return await super().complete(**kwargs)
+            path = "test_calculator.py" if role == "tester" else "calculator.py"
+            if role == "verifier" and mode == "code":
+                path = "WORKBENCH_DEMO.md"
+                if self.parallel:
+                    path = "calculator.py"
+                    if len(kwargs["messages"]) == 3:
+                        return tool("read_file", {"path": "test_calculator.py"}, 20)
+            if len(kwargs["messages"]) == 1:
+                return tool("read_file", {"path": path}, 10)
+            body = (
+                '{"verdict":"pass","reason":"离线演示已读取指定文件，仅验证流程。"}'
+                if role == "verifier"
+                else f"离线演示读取了 {path}"
+            )
+            return ModelResponse([{"type": "text", "text": body}])
+
+    return DemoTeamProvider(responses)

@@ -40,6 +40,7 @@ class TeamManager:
         bus: MessageBus,
         events: EventBus,
         worker: Worker,
+        planner: Worker | None = None,
     ) -> None:
         self.store = store
         self.task_service = task_service
@@ -47,6 +48,7 @@ class TeamManager:
         self.bus = bus
         self.events = events
         self.worker = worker
+        self.planner = planner or worker
         self.teammates: dict[str, Teammate] = {}
         self._approvals: dict[str, asyncio.Future[tuple[bool, str]]] = {}
         self._shutdown: set[str] = set()
@@ -65,6 +67,7 @@ class TeamManager:
             raise ValueError("队友名称必须是安全标识符")
         if name in self.teammates:
             raise ValueError(f"队友已经存在：{name}")
+        self._shutdown.discard(name)
         task = asyncio.create_task(
             self._teammate_loop(name, role, prompt, task_id, require_plan, session_id),
             name=f"teammate:{name}",
@@ -77,6 +80,48 @@ class TeamManager:
         )
         return f"已启动队友 {name}（{role}）"
 
+    async def _approve(
+        self, name: str, role: str, prompt: str, task_id: str | None, session_id: str
+    ) -> str | None:
+        workdir = await self.worktrees.task_workdir(task_id) if task_id else self.worktrees.workdir
+        plan = await self.planner(
+            name,
+            f"你是团队中的 {role}。只分析任务并返回可执行计划，暂时不要修改文件。\n{prompt}",
+            workdir,
+        )
+        request_id = self.bus.request_id()
+        future: asyncio.Future[tuple[bool, str]] = asyncio.get_running_loop().create_future()
+        self._approvals[request_id] = future
+        try:
+            await self.bus.send(
+                recipient="lead",
+                sender=name,
+                message_type="plan_proposal",
+                request_id=request_id,
+                payload={"plan": plan, "task_id": task_id},
+            )
+            await self.events.publish(
+                RuntimeEvent(
+                    "team_message",
+                    session_id,
+                    {"sender": name, "type": "plan_proposal", "task_id": task_id},
+                )
+            )
+            approved, feedback = await asyncio.wait_for(future, timeout=300)
+        except TimeoutError:
+            approved, feedback = False, "计划审批等待超过 300 秒"
+        finally:
+            self._approvals.pop(request_id, None)
+        if not approved:
+            await self.bus.send(
+                recipient="lead",
+                sender=name,
+                message_type="teammate_stopped",
+                payload={"reason": f"计划被拒绝：{feedback}"},
+            )
+            return None
+        return f"{prompt}\n\n已批准计划：{plan}\n审批反馈：{feedback}"
+
     async def _teammate_loop(
         self,
         name: str,
@@ -88,59 +133,39 @@ class TeamManager:
     ) -> None:
         try:
             if require_plan:
-                plan = await self.worker(
-                    name,
-                    f"你是团队中的 {role}。只分析任务并返回可执行计划，"
-                    f"暂时不要修改文件。\n{prompt}",
-                    self.worktrees.workdir,
-                )
-                request_id = self.bus.request_id()
-                future: asyncio.Future[tuple[bool, str]] = (
-                    asyncio.get_running_loop().create_future()
-                )
-                self._approvals[request_id] = future
-                await self.bus.send(
-                    recipient="lead",
-                    sender=name,
-                    message_type="plan_proposal",
-                    request_id=request_id,
-                    payload={"plan": plan, "task_id": task_id},
-                )
-                try:
-                    approved, feedback = await asyncio.wait_for(future, timeout=300)
-                except TimeoutError:
-                    approved, feedback = False, "计划审批等待超过 300 秒"
-                self._approvals.pop(request_id, None)
-                if not approved:
-                    await self.bus.send(
-                        recipient="lead",
-                        sender=name,
-                        message_type="teammate_stopped",
-                        payload={"reason": f"计划被拒绝：{feedback}"},
-                    )
+                approved = await self._approve(name, role, prompt, task_id, session_id)
+                if approved is None:
                     return
-                prompt += f"\n\n批准的计划反馈：{feedback}"
+                prompt = approved
             if task_id:
                 await self.store.claim_task(task_id, name)
             await self._work(name, prompt, task_id)
+            idle = False
             while name not in self._shutdown:
                 ready = await self.task_service.ready_tasks()
                 candidate = next((task for task in ready if not task.get("owner")), None)
                 if candidate is None:
-                    await self.bus.send(
-                        recipient="lead", sender=name, message_type="idle", payload={}
-                    )
+                    if not idle:
+                        await self.bus.send(
+                            recipient="lead", sender=name, message_type="idle", payload={}
+                        )
+                        idle = True
                     await asyncio.sleep(2)
                     continue
+                idle = False
+                next_prompt = f"完成任务 {candidate['subject']}。\n{candidate['description']}"
+                if require_plan:
+                    approved = await self._approve(
+                        name, role, next_prompt, candidate["id"], session_id
+                    )
+                    if approved is None:
+                        return
+                    next_prompt = approved
                 try:
                     await self.store.claim_task(candidate["id"], name)
                 except ValueError:
                     continue
-                await self._work(
-                    name,
-                    f"完成任务 {candidate['subject']}。\n{candidate['description']}",
-                    candidate["id"],
-                )
+                await self._work(name, next_prompt, candidate["id"])
         except asyncio.CancelledError:
             raise
         except Exception as error:

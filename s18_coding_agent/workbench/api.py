@@ -19,11 +19,17 @@ from redis.exceptions import RedisError
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
+from s18_coding_agent.core.intent import Mode
+from s18_coding_agent.core.routing import route_intent
+
 from .cache import Cache
+from .checkpoints import fork
 from .config import WorkbenchSettings
 from .database import WorkbenchDatabase
+from .experience import library
 from .git import git, visible_path
-from .models import ACTIVE, TERMINAL, Approval, Project, Run, Session, record
+from .models import ACTIVE, TERMINAL, Approval, Event, Project, Run, Session, record
+from .parallel import validate_paths
 from .repository import Repository
 
 logger = logging.getLogger(__name__)
@@ -47,7 +53,13 @@ class SessionInput(BaseModel):
 class RunInput(BaseModel):
     prompt: str = Field(min_length=1, max_length=20_000)
     goal: str = Field(default="", max_length=4000)
-    mode: Literal["read", "code", "review"] = "code"
+    mode: Mode | Literal["auto", "team", "adaptive"] = "code"
+    parallel_files: list[str] = Field(default_factory=list, max_length=2)
+    memory_scope: Literal["project", "session"] = "project"
+
+
+class SkillVote(BaseModel):
+    status: Literal["approved", "rejected", "revoked"]
 
 
 class ApprovalInput(BaseModel):
@@ -301,6 +313,48 @@ def create_app(settings: WorkbenchSettings | None = None) -> FastAPI:
                 ).all()
             ]
 
+    @router.get("/projects/{project_id}/skills")
+    async def list_guides(project_id: str, repo: Repo):
+        await require(repo, Project, project_id)
+        async with repo.db.sessions() as db:
+            guides, _ = await library(db, project_id, settings.demo)
+            return guides
+
+    @router.post("/projects/{project_id}/skills/{name}")
+    async def decide_guide(project_id: str, name: str, value: SkillVote, repo: Repo):
+        async with repo.db.sessions.begin() as db:
+            project = await db.scalar(
+                select(Project).where(Project.id == project_id).with_for_update()
+            )
+            if project is None:
+                raise HTTPException(404, "项目不存在")
+            guides, _ = await library(db, project_id, settings.demo)
+            guide = next((g for g in guides if g["name"] == name), None)
+            if not guide:
+                raise HTTPException(404, "候选技能不存在")
+            if guide["status"] == value.status:
+                return guide
+            allowed = {
+                "pending": {"approved", "rejected"},
+                "approved": {"revoked"},
+                "rejected": {"approved"},
+                "revoked": {"approved"},
+            }
+            if value.status not in allowed[guide["status"]]:
+                raise HTTPException(409, "请刷新技能列表后重试")
+            db.add(
+                Event(
+                    run_id=guide["evidence"][0],
+                    name="skill_decision",
+                    data={"demo": settings.demo, "name": name, "status": value.status},
+                )
+            )
+            return {**guide, "status": value.status}
+
+    @router.post("/intent/preview")
+    async def preview_intent(value: RunInput):
+        return route_intent(value.prompt, value.goal).data()
+
     @router.post("/sessions/{session_id}/runs", status_code=202)
     async def add_run(
         session_id: str,
@@ -308,6 +362,15 @@ def create_app(settings: WorkbenchSettings | None = None) -> FastAPI:
         repo: Repo,
         idempotency_key: Annotated[str | None, Header(max_length=100)] = None,
     ):
+        if (value.parallel_files or value.memory_scope == "session") and value.mode != "adaptive":
+            raise HTTPException(422, "并行文件与记忆选项仅适用于自适应协作")
+        if value.parallel_files:
+            validate_paths(value.parallel_files)
+            if settings.demo and set(value.parallel_files) != {
+                "calculator.py",
+                "test_calculator.py",
+            }:
+                raise HTTPException(422, "离线演示仅支持示例仓库的两个 Python 文件")
         if not settings.demo and not settings.api_key and not settings.model_available:
             raise HTTPException(409, "尚未配置 DEEPSEEK_API_KEY；可先启用 WORKBENCH_DEMO")
         async with repo.db.sessions() as session:
@@ -318,7 +381,26 @@ def create_app(settings: WorkbenchSettings | None = None) -> FastAPI:
                     )
                 )
                 if previous:
-                    if (previous.prompt, previous.goal, previous.mode) != (
+                    # Use the original request mode even after the classifier evolves.
+                    automatic = await session.scalar(
+                        select(Event.data)
+                        .where(Event.run_id == previous.id, Event.name == "intent_routed")
+                        .limit(1)
+                    )
+                    requested = previous.mode
+                    if automatic is not None:
+                        requested = (
+                            "adaptive"
+                            if automatic.get("adaptive")
+                            else "team"
+                            if automatic.get("team")
+                            else "auto"
+                        )
+                    if (automatic or {}).get("parallel_files", []) != value.parallel_files or (
+                        automatic or {}
+                    ).get("memory_scope", "project") != value.memory_scope:
+                        raise HTTPException(409, "执行选项与原请求不一致")
+                    if (previous.prompt, previous.goal, requested) != (
                         value.prompt,
                         value.goal,
                         value.mode,
@@ -337,11 +419,43 @@ def create_app(settings: WorkbenchSettings | None = None) -> FastAPI:
                 select(Run.id).where(Run.session_id == session_id, Run.status.in_(ACTIVE)).limit(1)
             ):
                 raise HTTPException(409, "该会话已有执行中的任务")
-            run = Run(session_id=session_id, **value.model_dump(), idempotency_key=idempotency_key)
+            intent = (
+                route_intent(value.prompt, value.goal)
+                if value.mode in {"auto", "team", "adaptive"}
+                else None
+            )
+            if value.parallel_files and (
+                not intent or intent.intent != "execution" or "verify" not in intent.steps
+            ):
+                raise HTTPException(422, "请明确描述要修改的代码，并要求运行测试")
+            if value.memory_scope == "session" and (
+                not intent
+                or intent.mode == "review"
+                or intent.intent == "mixed"
+                or intent.steps == ("clarify",)
+            ):
+                raise HTTPException(422, "仅会话记忆需要明确的调查或编程任务")
+            run = Run(
+                session_id=session_id,
+                prompt=value.prompt,
+                goal=value.goal,
+                mode=intent.mode if intent else value.mode,
+                idempotency_key=idempotency_key,
+            )
             if row.title == "新的编程会话":
                 row.title = value.prompt[:35]
             session.add(run)
             await session.flush()
+            if intent:
+                # Store the decision atomically with the resolved mode. Resumes inherit that mode.
+                route_data = intent.data()
+                if value.mode == "adaptive":
+                    route_data["adaptive"] = True
+                    route_data["parallel_files"] = value.parallel_files
+                    route_data["memory_scope"] = value.memory_scope
+                if value.mode in {"team", "adaptive"}:
+                    route_data["team"] = True
+                session.add(Event(run_id=run.id, name="intent_routed", data=route_data))
             result = record(run)
         await repo.emit(run.id, "queued", {"mode": run.mode})
         return result
@@ -373,14 +487,71 @@ def create_app(settings: WorkbenchSettings | None = None) -> FastAPI:
                 raise HTTPException(409, "该会话已有执行中的任务")
             row = Run(
                 session_id=previous.session_id,
-                **value.model_dump(),
+                mode=value.mode,
+                prompt=value.prompt,
+                goal=value.goal,
                 workflow_id=previous.workflow_id,
             )
             session.add(row)
             await session.flush()
+            # Preserve resolved steps across retries, including the verification-only cap.
+            route = await session.scalar(
+                select(Event.data)
+                .where(Event.run_id == run_id, Event.name.in_(("intent_routed", "intent_resolved")))
+                .order_by(Event.id.desc())
+                .limit(1)
+            )
+            if route and "steps" in route:
+                if route.get("parallel_files"):
+                    raise HTTPException(409, "请核查并行提案是否已生效，另行提交验证或新的修改请求")
+                session.add(
+                    Event(
+                        run_id=row.id,
+                        name="intent_routed",
+                        data={**route, "refine": False, "inherited": True},
+                    )
+                )
             result = record(row)
         await repo.emit(result["id"], "resumed", {"previous_run": run_id})
         return result
+
+    @router.post("/runs/{run_id}/fork", status_code=201)
+    async def fork_checkpoint(run_id: str, repo: Repo):
+        async with repo.db.sessions.begin() as db:
+            source = await db.scalar(select(Run).where(Run.id == run_id).with_for_update())
+            if source is None:
+                raise HTTPException(404, "执行记录不存在")
+            if source.status not in TERMINAL:
+                raise HTTPException(409, "请等待执行结束")
+            prior = await db.scalar(
+                select(Event.data).where(Event.run_id == run_id, Event.name == "checkpoint_forked")
+            )
+            if prior:
+                previous = await db.get(Session, prior["session_id"])
+                if previous:
+                    return record(previous)
+                raise HTTPException(409, "恢复会话已不可用")
+            meta = await db.scalar(
+                select(Event.data).where(Event.run_id == run_id, Event.name == "checkpoint")
+            )
+            if not meta or not meta.get("ready"):
+                raise HTTPException(409, "没有可用的执行前检查点")
+            parent = await db.get(Session, source.session_id)
+            project = await db.get(Project, parent.project_id) if parent else None
+            if not project:
+                raise HTTPException(404, "项目不存在")
+            new_id = uuid.uuid4().hex
+            try:
+                info = await fork(Path(project.path), settings.data_dir, source.id, meta, new_id)
+            except (ValueError, OSError, TimeoutError) as exc:
+                raise HTTPException(
+                    409, "检查点缺失、校验失败或工作区创建失败，原会话未改动"
+                ) from exc
+            row = Session(id=new_id, project_id=project.id, title=f"恢复 · {run_id[:8]}", **info)
+            db.add(row)
+            db.add(Event(run_id=run_id, name="checkpoint_forked", data={"session_id": new_id}))
+            await db.flush()
+            return record(row)
 
     @router.post("/runs/{run_id}/cancel")
     async def cancel_run(run_id: str, repo: Repo):

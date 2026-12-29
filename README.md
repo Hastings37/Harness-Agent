@@ -4,6 +4,19 @@
 
 [运行时架构](s18_coding_agent/ARCHITECTURE.zh.md) · [CLI 与工具](s18_coding_agent/README.zh.md) · [工作台部署](s18_coding_agent/workbench/README.zh.md) · [安全边界](s18_coding_agent/SECURITY.zh.md)
 
+## 选择适合任务的协作方式
+
+| 任务 | 工作台模式 | 可以检查什么 |
+|---|---|---|
+| 定位问题、查看源码 | [自动识别](s18_coding_agent/workbench/INTENT.zh.md) | 提交前预览意图和权限 |
+| 跨模块修改和验证 | [团队协作](s18_coding_agent/workbench/TEAM.zh.md) | 代码与测试调查、独立复核 |
+| 失败后调整调查顺序 | [自适应协作](s18_coding_agent/workbench/ADAPTIVE.zh.md) | 任务依赖、失败依据、最多一次重规划 |
+| 分工改动两份文件 | [双文件并行改码](s18_coding_agent/workbench/PARALLEL.zh.md) | 独立 Worktree、完整补丁审批、合入后验证 |
+
+[查看执行前检查点与故障演练](s18_coding_agent/workbench/RECOVERY.zh.md) · [复现三种模式的只读对照](s18_coding_agent/workbench/benchmark.py)
+
+在离线演示中，选择自适应协作，指定 `calculator.py` 和 `test_calculator.py`，提交「修改两个文件的注释并运行测试」。先核对补丁，再批准测试命令。演示使用固定响应，实际执行 Git 操作与 pytest。
+
 ## 一次任务如何完成
 
 ![Harness 编程工作台正在等待 Shell 审批](docs/showcase/workbench.png)

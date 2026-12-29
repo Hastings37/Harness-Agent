@@ -57,11 +57,26 @@ const formatTime = (time: number) =>
     second: "2-digit",
   });
 const modeNames: Record<string, string> = {
-  read: "理解仓库",
+  read: "只读分析",
   code: "编程任务",
   review: "审查变更",
 };
 const eventNames: Record<string, string> = {
+  intent_routed: "意图识别",
+  intent_resolved: "执行策略",
+  team_phase: "团队协作",
+  parallel_applied: "并行补丁已应用",
+  memory_layers: "记忆分层统计",
+  team_evidence: "共享调查依据",
+  checkpoint: "执行前检查点",
+  verification_rejected: "未通过测试验收",
+  checkpoint_forked: "从检查点恢复",
+  memory_updated: "长期记忆更新",
+  adaptive_plan: "调查计划",
+  reflection: "复核未通过，重新规划",
+  experience: "保存本次经验",
+  experience_recalled: "检索项目经验",
+  loop_blocked: "拦截无进展的重复调用",
   queued: "任务已加入队列",
   run_started: "开始执行",
   workspace_ready: "独立工作区已就绪",
@@ -91,6 +106,393 @@ function answerText(run: Run, liveText: string) {
   }
 }
 
+const sources: Record<string, string> = {
+  rules: "规则匹配",
+  embedding: "本地向量",
+  context: "上下文指代",
+  fallback: "保守判断",
+  llm: "模型复核",
+};
+type Intent = {
+  mode: string;
+  intent: string;
+  reason: string;
+  source: string;
+  sequence: string[];
+  refine: boolean;
+  delegate: boolean;
+};
+
+const teamRoles: Record<string, string> = {
+  writer_1: "并行编辑一",
+  writer_2: "并行编辑二",
+  planner: "规划",
+  reflector: "反思",
+  explorer: "代码调查",
+  tester: "测试分析",
+  lead: "主执行者",
+  verifier: "独立复核",
+};
+const phaseLabels: Record<string, string> = {
+  running: "进行中",
+  done: "已完成",
+  pass: "已核对",
+  needs_review: "待确认",
+  failed: "失败",
+  cancelled: "已取消",
+  pending: "等待中",
+  skipped: "未执行",
+  stopped: "已停止",
+};
+function TeamProgress({
+  events,
+  running,
+}: {
+  events: Event[];
+  running: boolean;
+}) {
+  const phases = events.filter((e) => e.name === "team_phase");
+  if (
+    !phases.length &&
+    !events.some(
+      (e) => e.name === "intent_resolved" && e.data.team_active === true,
+    )
+  )
+    return null;
+  return (
+    <section className="team-progress" aria-label="团队进度">
+      {Object.entries(teamRoles)
+        .filter(([role]) =>
+          ["explorer", "tester", "lead", "verifier"].includes(role),
+        )
+        .map(([role, name]) => {
+          const latest = phases
+            .filter((e) => e.data.role === role)
+            .at(-1)?.data;
+          let status = String(latest?.status || "pending");
+          if (!running && status === "pending") status = "skipped";
+          if (!running && status === "running") status = "stopped";
+          const files = Array.isArray(latest?.files)
+            ? latest.files.map(String)
+            : [];
+          return (
+            <div key={role} data-phase={status}>
+              <strong>{name}</strong>
+              <span>{phaseLabels[status]}</span>
+              {files.length > 0 && (
+                <small title={files.join("\n")}>
+                  {files[0]}
+                  {files.length > 1 && " +" + (files.length - 1)}
+                </small>
+              )}
+            </div>
+          );
+        })}
+    </section>
+  );
+}
+
+type Guide = {
+  name: string;
+  status: string;
+  description: string;
+  body: string;
+  count: number;
+  evidence: string[];
+};
+function ProjectGuides({
+  id,
+  token,
+  version,
+}: {
+  id: string;
+  token: string;
+  version: string;
+}) {
+  const [items, setItems] = useState<Guide[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const path = "/projects/" + id + "/skills";
+  useEffect(() => {
+    let ignore = false;
+    api<Guide[]>(path, token)
+      .then((result) => {
+        if (!ignore) setItems(result);
+      })
+      .catch((e) => {
+        if (!ignore) setError(e.message);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [path, token, version]);
+  async function decide(name: string, status: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await api<Guide>(path + "/" + name, token, {
+        method: "POST",
+        body: JSON.stringify({ status }),
+      });
+      setItems((list) => list.map((g) => (g.name === name ? updated : g)));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const labels: Record<string, string> = {
+    approved: "已启用",
+    pending: "待审核",
+    rejected: "已拒绝",
+    revoked: "已撤销",
+  };
+  return (
+    <details className="project-guides">
+      <summary>
+        项目技能 · {items.length} 条{" "}
+        {items.some((g) => g.status === "pending") && " · 有待审核流程"}
+      </summary>
+      {error && <p role="alert">{error}</p>}
+      {!items.length && (
+        <p>
+          在两个不同会话中完成同类改码、测试和独立复核后，符合条件的流程会出现在这里。
+        </p>
+      )}
+      {items.map((g) => (
+        <article key={g.name}>
+          <strong>
+            {labels[g.status]} · {g.description}
+          </strong>
+          <p>{g.body}</p>
+          <p>
+            来自 {g.count} 个会话 · 运行记录{" "}
+            {g.evidence.map((id) => id.slice(0, 8)).join(" / ")}
+          </p>
+          <button
+            disabled={busy}
+            onClick={() =>
+              void decide(
+                g.name,
+                g.status === "approved" ? "revoked" : "approved",
+              )
+            }
+          >
+            {g.status === "approved" ? "撤销技能" : "批准启用"}
+          </button>
+          {g.status === "pending" && (
+            <button
+              disabled={busy}
+              onClick={() => void decide(g.name, "rejected")}
+            >
+              拒绝
+            </button>
+          )}
+        </article>
+      ))}
+    </details>
+  );
+}
+function RunProfile({ events }: { events: Event[] }) {
+  const layers = events.find((e) => e.name === "memory_layers")?.data;
+  const calls = events.filter((e) => e.name === "usage");
+  if (!calls.length) return null;
+  const groups = new Map<string, { calls: number; tokens: number }>();
+  for (const { data } of calls) {
+    const label =
+      (teamRoles[String(data.role)] || "运行时") + " · " + String(data.model);
+    const group = groups.get(label) || { calls: 0, tokens: 0 };
+    group.calls++;
+    group.tokens +=
+      Number(data.call_input || 0) + Number(data.call_output || 0);
+    groups.set(label, group);
+  }
+  const showTokens = calls.every((e) => e.data.call_input !== undefined);
+  return (
+    <details className="evidence" aria-label="模型与记忆">
+      <summary>
+        模型调用 · {calls.length} 次{" "}
+        {layers && (layers.scope === "session" ? " · 仅本会话" : " · 四层记忆")}
+      </summary>
+      {layers && (
+        <div className="memory-stats">
+          {[
+            ["工作消息", "working"],
+            ["历史任务", "episodes"],
+            ["事实召回峰值", "facts"],
+            ["可用流程", "procedures"],
+          ].map(([label, key]) => (
+            <span key={key}>
+              {label}
+              <b>{String(layers[key])}</b>
+            </span>
+          ))}
+        </div>
+      )}
+      {Array.from(groups, ([key, v]) => (
+        <div className="usage-row" key={key}>
+          <span>{key}</span>
+          <span>
+            {v.calls} 次{" "}
+            {showTokens && " · " + v.tokens.toLocaleString() + " tokens"}
+          </span>
+        </div>
+      ))}
+    </details>
+  );
+}
+function Evidence({ events }: { events: Event[] }) {
+  const cards = events.filter((e) => e.name === "team_evidence");
+  if (!cards.length) return null;
+  const learned = events.find((e) => e.name === "memory_updated");
+  const history = events.find((e) => e.name === "experience_recalled")?.data;
+  const counts = (history?.outcomes || {}) as Record<string, number>;
+  return (
+    <details className="evidence" aria-label="共享调查依据">
+      <summary>共享调查依据 · {cards.length} 条</summary>
+      <p>
+        参考同类执行 {Object.values(counts).reduce((n, x) => n + x, 0)} 次
+        {learned && " · 新增长期记忆 " + String(learned.data.added) + " 条"}
+      </p>
+      {cards.map(({ id, data }) => {
+        const needs = Array.isArray(data.needs) ? data.needs : [];
+        const dependencies = cards.filter(
+          (c) =>
+            c.data.revision === data.revision && needs.includes(c.data.focus),
+        );
+        return (
+          <article key={id}>
+            <strong>
+              第 {Number(data.revision) + 1} 轮 · {String(data.title)}
+            </strong>
+            {dependencies.length > 0 && (
+              <small>
+                依赖 {dependencies.map((c) => String(c.data.title)).join("、")}
+              </small>
+            )}
+            <code>
+              {Array.isArray(data.files) ? data.files.join(" · ") : ""}
+            </code>
+          </article>
+        );
+      })}
+    </details>
+  );
+}
+function PlanView({ events }: { events: Event[] }) {
+  const plans = events.filter((e) => e.name === "adaptive_plan");
+  if (!plans.length) return null;
+  const recall = events.find((e) => e.name === "experience_recalled")?.data;
+  return (
+    <section aria-label="动态计划" className="plan-view">
+      {plans.map((e) => {
+        const layers = e.data.layers as { title: string; role: string }[][];
+        return (
+          <div key={e.id}>
+            <strong>
+              {e.data.revision ? "重新规划" : "初始计划"} ·{" "}
+              {String(e.data.cause)}
+              {e.data.origin === "fallback" && " · 本地降级"}
+            </strong>
+            {layers.map((stage, i) => (
+              <div className="plan-stage" key={i}>
+                <b>{i + 1}</b>
+                <div>
+                  {stage.map((job) => (
+                    <div key={job.title}>
+                      {teamRoles[job.role]} · {job.title}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      })}
+      {Array.isArray(recall?.skills) && recall.skills.length > 0 && (
+        <small>可复用技能 · {recall.skills.join(" / ")}</small>
+      )}
+    </section>
+  );
+}
+function IntentPreview({
+  prompt,
+  goal,
+  token,
+  team,
+  adaptive,
+}: {
+  team: boolean;
+  adaptive: boolean;
+  prompt: string;
+  goal: string;
+  token: string;
+}) {
+  const [preview, setPreview] = useState<Intent | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setPreview(null);
+    setFailed(false);
+    if (!prompt) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api<Intent>("/intent/preview", token, {
+          method: "POST",
+          body: JSON.stringify({ prompt, goal, mode: "auto" }),
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setPreview(result);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [prompt, goal, token]);
+
+  if (!prompt) return null;
+  return (
+    <div className="intent-preview" data-mode={preview?.mode} role="status">
+      {preview ? (
+        <>
+          <strong>{modeNames[preview.mode]}</strong>
+          <span>
+            {sources[preview.source]} · {preview.reason}
+            {preview.refine &&
+              !preview.reason.includes("复核") &&
+              " · 提交后复核"}
+            {!team && preview.delegate && " · 可委派子任务"}
+            {team && (
+              <small>
+                {preview.mode === "review"
+                  ? "沿用并行审查流程"
+                  : preview.intent === "mixed"
+                    ? "请分开提交审查和改动"
+                    : preview.refine
+                      ? "复核意图后决定是否启动团队"
+                      : adaptive
+                        ? "动态调查 → 执行与复核 · 最多重新规划一次"
+                        : "双路调查 → 主执行 → 独立复核 · 额外模型用量"}
+              </small>
+            )}
+            {preview.sequence.length > 1 && (
+              <small>{preview.sequence.join(" → ")}</small>
+            )}
+          </span>
+        </>
+      ) : failed ? (
+        "无法预览，请检查输入或手动选择模式"
+      ) : (
+        "识别任务意图…"
+      )}
+    </div>
+  );
+}
+
 function App() {
   const [token, setToken] = useState(
     sessionStorage.getItem("harness-token") || "",
@@ -111,7 +513,14 @@ function App() {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [prompt, setPrompt] = useState("");
   const [goal, setGoal] = useState("");
-  const [mode, setMode] = useState("code");
+  const [mode, setMode] = useState("auto");
+  const [filesToEdit, setFilesToEdit] = useState(["", ""]);
+  const [parallel, setParallel] = useState(false);
+  const [sessionOnly, setSessionOnly] = useState(false);
+  useEffect(() => {
+    setFilesToEdit(["", ""]);
+    setParallel(false);
+  }, [projectId, sessionId, mode]);
   const [tab, setTab] = useState("activity");
   const [files, setFiles] = useState<string[]>([]);
   const [file, setFile] = useState<{ path: string; content: string } | null>(
@@ -358,7 +767,17 @@ function App() {
     const value = await api<Run>(`/sessions/${id}/runs`, token, {
       method: "POST",
       headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({ prompt: prompt.trim(), goal: goal.trim(), mode }),
+      body: JSON.stringify({
+        prompt: prompt.trim(),
+        goal: goal.trim(),
+        mode,
+        ...(mode === "adaptive"
+          ? {
+              memory_scope: sessionOnly ? "session" : "project",
+              parallel_files: parallel ? filesToEdit.map((s) => s.trim()) : [],
+            }
+          : {}),
+      }),
     });
     setRuns((previous) => [value, ...previous]);
     setRunId(value.id);
@@ -578,6 +997,14 @@ function App() {
                 </div>
               )}
             </div>
+            {project && (
+              <ProjectGuides
+                key={project.id}
+                id={project.id}
+                token={token}
+                version={(run?.id || "") + (run?.status || "")}
+              />
+            )}
             {run ? (
               <div className="conversation">
                 <div className="run-switch">
@@ -619,6 +1046,10 @@ function App() {
                     Harness{" "}
                     <span className="message-model">{modeNames[run.mode]}</span>
                   </span>
+                  <PlanView events={events} />
+                  <Evidence events={events} />
+                  <RunProfile events={events} />
+                  <TeamProgress events={events} running={active(run.status)} />
                   {run.summary || liveText ? (
                     <div className="markdown">
                       <Markdown remarkPlugins={[remarkGfm]}>
@@ -680,6 +1111,38 @@ function App() {
                           检查现场并继续
                         </button>
                       )}
+                      {events.some(
+                        (e) => e.name === "checkpoint" && e.data.ready === true,
+                      ) && (
+                        <button
+                          title="在新会话还原执行前的文件，不覆盖本会话。重复点击会打开已恢复的会话。"
+                          disabled={busy}
+                          onClick={() =>
+                            void perform(async () => {
+                              const session = await api<Session>(
+                                "/runs/" + run.id + "/fork",
+                                token,
+                                { method: "POST" },
+                              );
+                              if (latest.current.projectId !== projectId)
+                                return;
+                              setSessions((old) => [
+                                session,
+                                ...old.filter((s) => s.id !== session.id),
+                              ]);
+                              setSessionId(session.id);
+                              setTab("files");
+                              setShowInspector(true);
+                            })
+                          }
+                        >
+                          从执行前恢复到独立会话
+                        </button>
+                      )}
+                      {events.some(
+                        (e) =>
+                          e.name === "checkpoint" && e.data.ready === false,
+                      ) && <small>执行前快照不可用</small>}
                       {run.diff && (
                         <button
                           onClick={() => {
@@ -707,7 +1170,8 @@ function App() {
                     <p>{item.reason}</p>
                     <pre>
                       {String(
-                        item.arguments.command ||
+                        item.arguments.patch ||
+                          item.arguments.command ||
                           JSON.stringify(item.arguments, null, 2),
                       )}
                     </pre>
@@ -833,6 +1297,77 @@ function App() {
                     }
                   }}
                 />
+                {mode === "adaptive" && (
+                  <div className="agent-options">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={parallel}
+                        onChange={(e) => setParallel(e.target.checked)}
+                      />{" "}
+                      双文件并行改码
+                    </label>
+                    <label title="保留当前会话与事件记录，跳过跨会话事实、历史经验和已学习技能的读写">
+                      <input
+                        type="checkbox"
+                        checked={sessionOnly}
+                        onChange={(e) => setSessionOnly(e.target.checked)}
+                      />{" "}
+                      仅用本会话记忆
+                    </label>
+                    {parallel && (
+                      <div>
+                        {filesToEdit.map((file, i) => (
+                          <input
+                            key={i}
+                            type="text"
+                            value={file}
+                            aria-label={"编辑文件 " + (i + 1)}
+                            placeholder={
+                              i === 0 ? "calculator.py" : "test_calculator.py"
+                            }
+                            onChange={(e) =>
+                              setFilesToEdit((prev) =>
+                                prev.map((s, n) =>
+                                  n === i ? e.target.value : s,
+                                ),
+                              )
+                            }
+                          />
+                        ))}
+                        <small>
+                          请指定两个已跟踪的相对路径，工作区须干净。任务中需写明修改和运行测试，补丁合入前需审批。
+                        </small>
+                      </div>
+                    )}
+                    {sessionOnly && (
+                      <small>
+                        保留当前会话与执行记录，跳过跨会话事实、经验和已学习技能的读写。
+                      </small>
+                    )}
+                  </div>
+                )}
+                {mode === "adaptive" && !parallel && !prompt.trim() && (
+                  <div className="intent-preview">
+                    动态分配调查任务，复核失败时最多重新规划一次。会增加模型用量，Shell
+                    仍需审批。
+                  </div>
+                )}
+                {mode === "team" && !prompt.trim() && (
+                  <div className="intent-preview">
+                    并行调查代码和测试，单人执行后独立复核。按意图限制权限，额外消耗模型用量。
+                  </div>
+                )}
+                {["auto", "team", "adaptive"].includes(mode) &&
+                  authenticated && (
+                    <IntentPreview
+                      team={mode === "team" || mode === "adaptive"}
+                      adaptive={mode === "adaptive"}
+                      prompt={prompt.trim()}
+                      goal={goal.trim()}
+                      token={token}
+                    />
+                  )}
                 <div className="composer-controls">
                   <div className="mode-select">
                     <Code2 size={15} />
@@ -841,6 +1376,9 @@ function App() {
                       value={mode}
                       onChange={(event) => setMode(event.target.value)}
                     >
+                      <option value="auto">自动识别</option>
+                      <option value="team">团队协作</option>
+                      <option value="adaptive">自适应协作</option>
                       <option value="code">编程任务</option>
                       <option value="read">只读分析</option>
                       <option value="review">审查变更</option>
@@ -1377,9 +1915,37 @@ function EventRow({ event }: { event: Event }) {
       </span>
       <button className="event-content" onClick={() => setOpen(!open)}>
         <div>
-          <strong>{eventNames[event.name] || event.name}</strong>
+          <strong>
+            {data.member_role
+              ? teamRoles[String(data.member_role)] + " · "
+              : ""}
+            {eventNames[event.name] || event.name}
+          </strong>
           <time>{formatTime(event.created_at)}</time>
         </div>
+        {["intent_routed", "intent_resolved"].includes(event.name) && (
+          <span className="event-description">
+            {modeNames[String(data.mode)]} ·{" "}
+            {data.inherited === true
+              ? "沿用原策略"
+              : sources[String(data.source)] || "本地判断"}{" "}
+            · {String(data.reason)}
+            {Array.isArray(data.sequence) && data.sequence.length > 1 && (
+              <small>{data.sequence.join(" → ")}</small>
+            )}
+            {Array.isArray(data.skills) && data.skills.length > 0 && (
+              <small>推荐技能 · {data.skills.join(" / ")}</small>
+            )}
+          </span>
+        )}
+        {event.name === "team_phase" && (
+          <span className="event-description">
+            {teamRoles[String(data.role)]} · {phaseLabels[String(data.status)]}
+            {Array.isArray(data.files) && (
+              <small>{data.files.join(" / ")}</small>
+            )}
+          </span>
+        )}
         {!!data.tool && <code>{String(data.tool)}</code>}
         {event.name === "workspace_ready" && (
           <span className="event-description">{String(data.branch)}</span>

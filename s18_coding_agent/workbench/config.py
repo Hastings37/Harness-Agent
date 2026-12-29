@@ -27,6 +27,8 @@ class WorkbenchSettings:
     max_turns: int = 60
     token_budget: int = 100_000
     model_available: bool = False
+    fast_model: str = ""
+    reasoning_model: str = ""
 
     def __post_init__(self) -> None:
         if len(self.access_token) < 24:
@@ -56,6 +58,8 @@ class WorkbenchSettings:
             evaluator_model=os.getenv(
                 "WORKBENCH_EVALUATOR_MODEL", os.getenv("WORKBENCH_MODEL", "deepseek-flash")
             ),
+            fast_model=os.getenv("WORKBENCH_FAST_MODEL", ""),
+            reasoning_model=os.getenv("WORKBENCH_REASONING_MODEL", ""),
             base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/anthropic"),
             thinking=os.getenv("DEEPSEEK_THINKING", "false").lower() == "true",
             demo=os.getenv("WORKBENCH_DEMO", "false").lower() == "true",

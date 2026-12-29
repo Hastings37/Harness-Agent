@@ -15,9 +15,18 @@ class SkillLoader:
     def __init__(self, skills_dir: Path) -> None:
         self.skills_dir = skills_dir.resolve()
         self.catalog: dict[str, dict[str, str]] = {}
+        self._approved: dict[str, str] = {}
+
+    def add_approved(self, name: str, description: str, body: str) -> None:
+        """A reviewed, project-local guide. Never write generated files into the worktree."""
+        if not name.startswith("learned-") or name in self.catalog:
+            raise ValueError("技能名称未保留或已存在")
+        self._approved[name] = body
+        self.catalog[name] = {"name": name, "description": description}
 
     def scan(self) -> dict[str, dict[str, str]]:
         self.catalog.clear()
+        self._approved.clear()
         if not self.skills_dir.exists():
             return self.catalog
         for manifest in sorted(self.skills_dir.glob("*/SKILL.md")):
@@ -49,6 +58,8 @@ class SkillLoader:
         )
 
     def load(self, name: str) -> str:
+        if name in self._approved:
+            return self._approved[name]
         if not self.catalog:
             self.scan()
         record = self.catalog.get(name)

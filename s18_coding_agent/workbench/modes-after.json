@@ -1,0 +1,187 @@
+{
+  "kind": "controlled-offline-fault-injection",
+  "summary": {
+    "auto": {
+      "trials": 4,
+      "correct": 1,
+      "false_success": 0,
+      "scripted_calls": 14,
+      "elapsed_ms": 4780
+    },
+    "team": {
+      "trials": 4,
+      "correct": 1,
+      "false_success": 0,
+      "scripted_calls": 38,
+      "elapsed_ms": 6654
+    },
+    "adaptive": {
+      "trials": 4,
+      "correct": 3,
+      "false_success": 0,
+      "scripted_calls": 74,
+      "elapsed_ms": 11749
+    }
+  },
+  "trials": [
+    {
+      "case": "clean",
+      "mode": "auto",
+      "status": "succeeded",
+      "probe": true,
+      "false_success": false,
+      "scripted_calls": 4,
+      "test_passes": [
+        true
+      ],
+      "replanned": false,
+      "ms": 1189
+    },
+    {
+      "case": "clean",
+      "mode": "team",
+      "status": "succeeded",
+      "probe": true,
+      "false_success": false,
+      "scripted_calls": 10,
+      "test_passes": [
+        true
+      ],
+      "replanned": false,
+      "ms": 1756
+    },
+    {
+      "case": "clean",
+      "mode": "adaptive",
+      "status": "succeeded",
+      "probe": true,
+      "false_success": false,
+      "scripted_calls": 11,
+      "test_passes": [
+        true
+      ],
+      "replanned": false,
+      "ms": 1700
+    },
+    {
+      "case": "repairable",
+      "mode": "auto",
+      "status": "incomplete",
+      "probe": false,
+      "false_success": false,
+      "scripted_calls": 3,
+      "test_passes": [
+        false
+      ],
+      "replanned": false,
+      "ms": 1136
+    },
+    {
+      "case": "repairable",
+      "mode": "team",
+      "status": "incomplete",
+      "probe": false,
+      "false_success": false,
+      "scripted_calls": 9,
+      "test_passes": [
+        false
+      ],
+      "replanned": false,
+      "ms": 1607
+    },
+    {
+      "case": "repairable",
+      "mode": "adaptive",
+      "status": "succeeded",
+      "probe": true,
+      "false_success": false,
+      "scripted_calls": 21,
+      "test_passes": [
+        false,
+        true
+      ],
+      "replanned": true,
+      "ms": 3458
+    },
+    {
+      "case": "persistent",
+      "mode": "auto",
+      "status": "incomplete",
+      "probe": false,
+      "false_success": false,
+      "scripted_calls": 3,
+      "test_passes": [
+        false
+      ],
+      "replanned": false,
+      "ms": 1195
+    },
+    {
+      "case": "persistent",
+      "mode": "team",
+      "status": "incomplete",
+      "probe": false,
+      "false_success": false,
+      "scripted_calls": 9,
+      "test_passes": [
+        false
+      ],
+      "replanned": false,
+      "ms": 1509
+    },
+    {
+      "case": "persistent",
+      "mode": "adaptive",
+      "status": "incomplete",
+      "probe": false,
+      "false_success": false,
+      "scripted_calls": 20,
+      "test_passes": [
+        false,
+        false
+      ],
+      "replanned": true,
+      "ms": 3313
+    },
+    {
+      "case": "stale",
+      "mode": "auto",
+      "status": "incomplete",
+      "probe": false,
+      "false_success": false,
+      "scripted_calls": 4,
+      "test_passes": [
+        true
+      ],
+      "replanned": false,
+      "ms": 1260
+    },
+    {
+      "case": "stale",
+      "mode": "team",
+      "status": "incomplete",
+      "probe": false,
+      "false_success": false,
+      "scripted_calls": 10,
+      "test_passes": [
+        true
+      ],
+      "replanned": false,
+      "ms": 1782
+    },
+    {
+      "case": "stale",
+      "mode": "adaptive",
+      "status": "succeeded",
+      "probe": true,
+      "false_success": false,
+      "scripted_calls": 22,
+      "test_passes": [
+        true,
+        true
+      ],
+      "replanned": true,
+      "ms": 3278
+    }
+  ]
+}

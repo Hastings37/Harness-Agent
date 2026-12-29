@@ -14,6 +14,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 from s18_coding_agent.core.config import Settings
+from s18_coding_agent.core.routing import refine_route, route_intent
 from s18_coding_agent.core.runtime import CodingAgentRuntime
 
 
@@ -51,6 +52,8 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("chat", help="启动交互会话")
     run = commands.add_parser("run", help="执行一次任务")
     run.add_argument("prompt")
+    run.add_argument("--mode", choices=["auto", "code", "read", "review"], default="code")
+    commands.add_parser("intent", help="离线预览任务意图，不调用模型").add_argument("prompt")
     goal = commands.add_parser("goal", help="设置目标并开始工作")
     goal.add_argument("condition")
     resume = commands.add_parser("resume", help="恢复持久会话")
@@ -191,6 +194,11 @@ async def interactive(runtime: CodingAgentRuntime, session_id: str | None = None
 
 async def run_command(arguments: argparse.Namespace) -> int:
     workdir = await asyncio.to_thread(Path(arguments.workdir).resolve)
+    if arguments.command == "intent":
+        intent = route_intent(arguments.prompt)
+        print(f"{intent.mode} · {intent.source} · {intent.reason}")
+        print(intent.instruction())
+        return 0
     if arguments.command == "doctor":
         return doctor(workdir)
     if arguments.command == "init":
@@ -204,6 +212,43 @@ async def run_command(arguments: argparse.Namespace) -> int:
             await interactive(runtime)
         elif arguments.command == "run":
             session = runtime.session()
+            mode = arguments.mode
+            if mode == "auto":
+                intent, _ = await refine_route(
+                    route_intent(arguments.prompt),
+                    arguments.prompt,
+                    "",
+                    runtime.provider,
+                    settings.evaluator_model_id,
+                )
+                session.apply_route(intent, arguments.prompt)
+                mode = intent.mode
+                print(f"[{mode}] {intent.reason}")
+            if mode == "review":
+                from s18_coding_agent.workbench.git import git
+
+                diff = await git(
+                    workdir,
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "HEAD",
+                    "--",
+                    ".",
+                    ":(exclude).env*",
+                    ":(exclude)*.pem",
+                    ":(exclude)*.key",
+                )
+                if not diff.strip():
+                    raise ValueError("没有可审查的已跟踪文件变更")
+                review = await runtime.workflow.run(
+                    session_id=session.session_id,
+                    name="review-changes",
+                    arguments={"diff": diff, "objective": arguments.prompt},
+                )
+                print(json.dumps(review["result"], ensure_ascii=False, indent=2))
+                return 0
+            session.read_only = mode == "read"
             result = await settle_deferred(runtime, session, await session.submit(arguments.prompt))
             print_result(result)
         elif arguments.command == "goal":
